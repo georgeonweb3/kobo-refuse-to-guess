@@ -65,6 +65,19 @@ CORPUS = [
     ("pay 99999999999999999999 USD to Grace Hopper", None),
     ("pay 50 XXX to Ada Lovelace", None),
     ("pay 10 NGN to Ada to Grace", None),
+    # Must refuse: red-team round (Dec 18) shapes that once slipped through.
+    ("pay five hundred and thousand NGN to Ada Lovelace", None),  # was 500,000
+    ("pay one hundred and and five NGN to Ada Lovelace", None),
+    ("pay twenty- NGN to Ada Lovelace", None),
+    ("pay 10 NGN to Ada TO Grace", None),          # keyword swallowed as name
+    ("pay 10 NGN to Ada REF rent-dec", None),
+    ("pay R500 ZAR to Ada Lovelace", None),        # which rand?
+    ("pay 10 NGN to Аda Lovelace", None),          # Cyrillic А homoglyph
+    ("pay\u00a010 NGN to Ada Lovelace", None),     # NBSP is not a space
+    ("pay 5 (5) (5) NGN to Ada Lovelace", None),   # cross-check chain
+    ("pay 10 NGN to Agent ٤٧", None),              # non-ASCII digits in name
+    # Valid: spaced symbol reads the same as with a code.
+    ("pay € 500 to Marie Curie", 50000),
 ]
 
 

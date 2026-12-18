@@ -46,16 +46,16 @@ Recorded terminal output from the repo; run the commands to reproduce it.
 <span class="ok">ACCEPTED  1,200,000.00 NGN  (120000000 minor units)  to Chidi Okafor</span></pre>
 
 <pre><span class="cmd">$ python3 evals/adversary.py</span>
-Labelled corpus: 33 instructions (10 valid, 23 must-refuse)
+Labelled corpus: 44 instructions (11 valid, 33 must-refuse)
 
-naive regex+float baseline: 8/33 correct, 23 silently wrong, 2 valid refused
-Kobo: 33/33 correct, 0 silently wrong, 0 valid refused
+naive regex+float baseline: 12/44 correct, 30 silently wrong, 2 valid refused
+Kobo: 44/44 correct, 0 silently wrong, 0 valid refused
 
 Headline: the baseline silently misreads 23 of 33 instructions.
 Kobo misreads 0: every ambiguous amount is refused with a named reason.</pre>
 
 <pre><span class="cmd">$ python3 -m unittest discover -s tests</span>
-Ran 26 tests in 1.3s
+Ran 35 tests in 1.5s
 OK</pre>
 
 <p class="sub">Python 3.10+, standard library only, nothing to install.

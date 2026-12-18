@@ -16,12 +16,12 @@ and locale traps (`1.000` is one-thousand in Berlin and one-point-zero
 in Lagos).
 
 **Proof, up front.** `evals/adversary.py` runs a hand-labelled corpus of
-33 instructions (10 valid, 23 must-refuse) against Kobo and against the
+44 instructions (11 valid, 33 must-refuse) against Kobo and against the
 obvious baseline — a regex that grabs the first number, `float()` math,
-2-decimal assumption. The baseline is **silently wrong on 23 of 33**
+2-decimal assumption. The baseline is **silently wrong on 30 of 44**
 (it accepts the altered amount, rounds `2.675 USD` to 268, reads
 `100 JPY` as 10000 minor units, pays `-50` as 50). **Kobo is wrong on
-0 of 33**, and refuses none of the valid ones. Run it yourself below.
+0 of 44**, and refuses none of the valid ones. Run it yourself below.
 
 Live demo page: https://georgeonweb3.github.io/kobo-refuse-to-guess/
 (recorded output from the commands below; the code is the source of truth)
@@ -47,7 +47,7 @@ Exit codes: `0` accepted, `2` refused (a defined outcome, not a crash),
 python3 -m unittest discover -s tests -v
 ```
 
-26 tests, ~1.3s, no test framework to install. They cover the named edge
+35 tests, ~1.5s, no test framework to install. They cover the named edge
 cases below, a words↔digits round-trip property over ~2,000 values
 (including scale boundaries), and seeded mutation fuzzing: 25,000 mutated
 and garbage inputs asserting the invariants — never raises, always a
@@ -96,7 +96,13 @@ editing or deleting history breaks `verify` at the edited line.
   unknown fields, both amount fields, nesting bombs, bool-as-int
 - Duplicate `ref` in a batch; tampered or deleted receipt in the chain
 - Empty, garbage, non-text, and keyword-ambiguous instructions
-  (`pay 10 NGN to Ada to Grace` — Kobo will not guess where the payee starts)
+  (`pay 10 NGN to Ada to Grace` — Kobo will not guess where the payee starts;
+  uppercase `TO`/`REF` in a payee is refused, not swallowed into the name)
+- Word-grammar holes a red-team pass found and closed: doubled `and`,
+  `five hundred and thousand` (once read as 500,000), trailing/doubled
+  hyphens, cross-check chains `5 (5) (5)`, homoglyph payees (Cyrillic/Greek
+  lookalikes inside a Latin name), NBSP and other non-ASCII whitespace,
+  pretty-printed JSON (accepted; a newline inside a text instruction is not)
 
 ## Deliberately not handled (refused, by design)
 

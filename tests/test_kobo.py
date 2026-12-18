@@ -371,5 +371,94 @@ class TestFuzzInvariants(unittest.TestCase):
             self.check(parse_json_instruction(text))
 
 
+class TestRedTeamHardening(unittest.TestCase):
+    """Regressions from a judge-style red-team pass (Dec 18): each case
+    here was accepted, mislabelled, or crashed before the fix."""
+
+    def test_word_grammar_holes(self):
+        # 'and' doubled, or followed by a scale: "five hundred and
+        # thousand" used to read as 500,000.
+        refused(self, "pay one hundred and and five NGN to Ada",
+                "MALFORMED_WORDS")
+        refused(self, "pay five hundred and thousand NGN to Ada",
+                "MALFORMED_WORDS")
+        refused(self, "pay one thousand and and five NGN to Ada",
+                "MALFORMED_WORDS")
+        refused(self, "pay one thousand a hundred NGN to Ada",
+                "MALFORMED_WORDS")
+        # Hyphens join parts; they do not trail, double, or stand alone.
+        for text in ["pay twenty- NGN to Ada", "pay twenty--one NGN to Ada",
+                     "pay twenty - one NGN to Ada"]:
+            refused(self, text)
+        accepted(self, "pay one hundred and five NGN to Ada", 10500)
+        accepted(self, "pay twenty-one NGN to Ada", 2100)
+
+    def test_keyword_case_is_not_silent(self):
+        # Uppercase TO/REF used to be swallowed into the payee.
+        refused(self, "pay 10 NGN to Ada TO Grace", "AMBIGUOUS_PAYEE")
+        refused(self, "pay 10 NGN to Ada REF rent-dec", "AMBIGUOUS_REF")
+        refused(self, "pay 10 NGN to Ada Ref Smith", "AMBIGUOUS_REF")
+        accepted(self, "pay 10 NGN to Ada ref rent-dec", 1000, ref="rent-dec")
+
+    def test_homoglyph_and_digit_payees(self):
+        refused(self, "pay 10 NGN to Аda Lovelace", "BAD_PAYEE")  # Cyrillic А
+        refused(self, "pay 10 NGN to Ada Ω", "BAD_PAYEE")          # Greek in Latin
+        refused(self, "pay 10 NGN to Agent ٤٧", "BAD_PAYEE")       # Arabic-Indic
+        refused(self, "pay 10 NGN to Ada½", "BAD_PAYEE")
+        refused(self, "pay 10 NGN to 'Ada", "BAD_PAYEE")
+        refused(self, "pay 10 NGN to Ada-", "BAD_PAYEE")
+        accepted(self, "pay 10 NGN to José 李", 1000)   # genuinely mixed names
+        accepted(self, "pay 10 NGN to Tolu A.", 1000)
+
+    def test_non_ascii_whitespace_and_format(self):
+        refused(self, "pay\u00a010 NGN to Ada", "HIDDEN_CHARACTER")   # NBSP
+        refused(self, "pay 10 NGN to Ada\u2028Lovelace", "HIDDEN_CHARACTER")
+        refused(self, "pay 10\u2060 NGN to Ada", "HIDDEN_CHARACTER")  # word joiner
+        refused(self, "pay 10 NGN to Ada\U000e0041", "HIDDEN_CHARACTER")  # tag
+
+    def test_cross_check_chain_refused_not_recursed(self):
+        refused(self, "pay 5 (5) (5) NGN to Ada", "MALFORMED_AMOUNT")
+        refused(self, "pay 5" + " (5)" * 1000 + " NGN to Ada",
+                "MALFORMED_AMOUNT")
+
+    def test_ambiguous_r_symbol_and_spaced_symbol(self):
+        refused(self, "pay R500 ZAR to Ada", "AMBIGUOUS_SYMBOL")
+        accepted(self, "pay € 500 to Ada", 50000, currency="EUR")
+
+    def test_pretty_json_and_negative_minor(self):
+        out = parse_json_instruction(
+            '{\n  "payee": "Ada  Lovelace",\n  "currency": "NGN",\n'
+            '  "amount": "5.00"\n}')
+        self.assertEqual(out["status"], "accepted", out)
+        self.assertEqual(out["payee"], "Ada Lovelace")
+        out = parse_json_instruction(
+            '{"payee":"Ada","currency":"NGN","amount_minor":-5}')
+        self.assertEqual(out["code"], "NEGATIVE_AMOUNT")
+        # Duplicate key hidden behind a unicode escape is still duplicate.
+        out = parse_json_instruction(
+            '{"payee":"Ada","currency":"NGN","amount":"5.00",'
+            '"\\u0061mount":"9.00"}')
+        self.assertEqual(out["code"], "DUPLICATE_KEY")
+
+    def test_batch_and_verify_never_raise_on_hostile_types(self):
+        outcomes, receipts = process_batch(
+            [123, None, "pay 10 NGN to Ada"])
+        self.assertEqual([o["status"] for o in outcomes],
+                         ["refused", "refused", "accepted"])
+        ok, _, _ = verify_receipts(receipts)
+        self.assertTrue(ok)
+        self.assertFalse(verify_receipts("abc")[0])
+        self.assertFalse(verify_receipts(
+            [{"hash": 1, "prev": "0" * 64, "x": {1, 2}}])[0])
+
+    def test_cli_receipts_must_not_overwrite_batch(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "batch.txt")
+            Path(path).write_text("pay 10 NGN to Ada\n")
+            self.assertEqual(kobo.main(["batch", path, "--receipts", path]), 1)
+            self.assertEqual(Path(path).read_text(), "pay 10 NGN to Ada\n")
+
+
 if __name__ == "__main__":
     unittest.main()

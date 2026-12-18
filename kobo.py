@@ -34,6 +34,7 @@ The parser raises nothing on hostile input; refusal is the defined outcome.
 
 import hashlib
 import json
+import os
 import re
 import sys
 import unicodedata
@@ -93,20 +94,31 @@ def refuse(code, reason):
     raise Refusal(code, reason)
 
 
-def check_text_hygiene(text):
+def check_text_hygiene(text, allow_newlines=False):
     if not isinstance(text, str):
         refuse("NOT_TEXT", "instruction is not text")
     if len(text) > MAX_INPUT:
         refuse("TOO_LARGE", f"instruction is {len(text)} chars, limit {MAX_INPUT}")
     if not text.strip():
         refuse("EMPTY", "instruction is empty")
+    # JSON text may be pretty-printed; a text instruction may not smuggle
+    # a second line past the reader. Both refuse every other control,
+    # every format character (Cf: word joiner, tag chars, bidi marks,
+    # not just the FORMAT_CHARS shortlist), line/paragraph separators,
+    # and non-ASCII spaces (NBSP grouping is a locale trap, not a space).
+    allowed_controls = "\t\r\n" if allow_newlines else "\t"
     for ch in text:
-        if ch in FORMAT_CHARS:
+        category = unicodedata.category(ch)
+        if ch in FORMAT_CHARS or category == "Cf":
             refuse("HIDDEN_CHARACTER",
                    f"invisible/format character U+{ord(ch):04X} is not allowed")
-        if unicodedata.category(ch) in ("Cc", "Cs") and ch not in "\t":
+        if category in ("Cc", "Cs") and ch not in allowed_controls:
             refuse("CONTROL_CHARACTER",
                    f"control character U+{ord(ch):04X} is not allowed")
+        if category in ("Zl", "Zp") or (category == "Zs" and ch != " "):
+            refuse("HIDDEN_CHARACTER",
+                   f"non-ASCII whitespace U+{ord(ch):04X} is not allowed; "
+                   "use a plain space")
     return unicodedata.normalize("NFC", text)
 
 
@@ -179,27 +191,38 @@ def parse_word_amount(words):
     group = 0          # current 0-999 group being built
     group_state = 0    # 0 empty, 1 ones/teens, 2 tens, 3 hundred seen
     last_scale = None
+    after_and = False  # 'and' must be followed by a ones/teens/tens word
     i = 0
     while i < len(tokens):
         tok = tokens[i]
         if tok == "and":
             # Only the British forms "one hundred and five" and
-            # "one thousand and five"; a stray or trailing "and" is refused.
+            # "one thousand and five"; a stray, doubled or trailing "and"
+            # is refused, and what follows it must be a small word:
+            # "five hundred and thousand" is not 500,000, it is broken.
             after_hundred = group_state == 3
             after_scale = group == 0 and total > 0
-            if not (after_hundred or after_scale) or i + 1 >= len(tokens):
+            nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if (after_and or not (after_hundred or after_scale)
+                    or nxt not in ONES and nxt not in TENS):
                 refuse("MALFORMED_WORDS", "misplaced 'and' in amount in words")
+            after_and = True
             i += 1
             continue
         if tok in ("a", "an"):
-            # "a hundred", "a thousand" only; a bare "a" is not an amount.
+            # "a hundred", "a thousand" only, and only at the start;
+            # "one thousand a hundred" and a bare "a" are not amounts.
             nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
-            if group_state != 0 or group != 0 or nxt not in ("hundred", *SCALES):
+            if (after_and or total or group_state != 0 or group != 0
+                    or nxt not in ("hundred", *SCALES)):
                 refuse("MALFORMED_WORDS", "misplaced 'a' in amount in words")
             group += 1
             group_state = 1
             i += 1
             continue
+        if after_and and tok not in ONES and tok not in TENS:
+            refuse("MALFORMED_WORDS", "misplaced 'and' in amount in words")
+        after_and = False
         if tok in ONES and ONES[tok] < 10:
             if group_state == 1:
                 refuse("MALFORMED_WORDS", f"two unit words in a row near {tok!r}")
@@ -264,20 +287,41 @@ def words_for(number):
 def validate_payee(payee):
     if not isinstance(payee, str):
         refuse("BAD_PAYEE", "payee is not text")
-    payee = unicodedata.normalize("NFC", payee).strip()
+    payee = unicodedata.normalize("NFC", payee)
+    if any(unicodedata.category(ch) in ("Cc", "Cs") and ch != "\t"
+           for ch in payee):
+        refuse("BAD_PAYEE", "payee contains a control character")
+    # Whitespace is not meaning, in JSON exactly as in text: runs of
+    # spaces/tabs collapse to one space instead of refusing one mode
+    # and accepting the other.
+    payee = re.sub(r"[ \t]+", " ", payee).strip()
     if not payee:
         refuse("BAD_PAYEE", "payee is empty")
     if len(payee) > MAX_PAYEE:
         refuse("BAD_PAYEE", f"payee is longer than {MAX_PAYEE} characters")
-    if "  " in payee:
-        refuse("BAD_PAYEE", "payee has doubled spaces; write it plainly")
     if not any(ch.isalpha() for ch in payee):
         refuse("BAD_PAYEE", "payee must contain a letter")
+    if not payee[0].isalpha() or not (payee[-1].isalpha()
+                                     or payee[-1].isascii() and payee[-1].isdigit()
+                                     or payee[-1] == "."):
+        refuse("BAD_PAYEE", "payee must start with a letter and end with "
+                            "a letter, digit or full stop")
+    scripts = set()
     for ch in payee:
         if ch in FORMAT_CHARS or unicodedata.category(ch) in ("Cc", "Cf", "Cs"):
             refuse("BAD_PAYEE", f"payee contains a hidden/control character U+{ord(ch):04X}")
-        if not (ch.isalnum() or ch in " .'-"):
+        # Letters of any script, but digits are 0-9 only: Arabic-Indic
+        # digits, vulgar fractions and roman numerals are not a name.
+        if not (ch.isalpha() or ch.isascii() and ch.isdigit() or ch in " .'-"):
             refuse("BAD_PAYEE", f"payee character {ch!r} is not allowed")
+        if ch.isalpha():
+            scripts.add(unicodedata.name(ch, "").split(" ", 1)[0])
+    # Homoglyph defence: a Cyrillic or Greek lookalike inside an
+    # otherwise Latin name ("Аda" with a Cyrillic А) reads as one
+    # payee to a human and is a different string to the machine.
+    if "LATIN" in scripts and scripts & {"CYRILLIC", "GREEK"}:
+        refuse("BAD_PAYEE", "payee mixes Latin with Cyrillic/Greek "
+                            "lookalike letters; refusing a homoglyph name")
     if payee.split()[0].lower() in ("to", "ref", "pay"):
         refuse("BAD_PAYEE", "payee starts with a grammar keyword; ambiguous")
     return payee
@@ -292,7 +336,9 @@ def validate_ref(ref):
 
 
 def finish(minor, currency, payee, ref):
-    if minor <= 0:
+    if minor < 0:
+        refuse("NEGATIVE_AMOUNT", "amount is negative; state a positive amount")
+    if minor == 0:
         refuse("ZERO_AMOUNT", "amount is zero; a payment of nothing is refused")
     if minor > MAX_MINOR:
         refuse("AMOUNT_TOO_LARGE", f"amount exceeds the {MAX_MINOR} minor-unit cap")
@@ -324,6 +370,11 @@ def resolve_amount(amount_text, currency):
         outer, inner = match.group(1).strip(), match.group(2).strip()
         if not outer or not inner:
             refuse("MALFORMED_AMOUNT", "empty side of a cross-checked amount")
+        if "(" in outer or ")" in outer:
+            # One cross-check pair, never a chain: "5 (5) (5) (5)..."
+            # is refused outright instead of recursing on hostile input.
+            refuse("MALFORMED_AMOUNT",
+                   "only one parenthesised cross-check is allowed")
         outer_minor = resolve_amount(outer, currency)
         inner_minor = resolve_amount(inner, currency)
         if outer_minor != inner_minor:
@@ -350,9 +401,15 @@ def resolve_amount(amount_text, currency):
         if not rest:
             refuse("MALFORMED_AMOUNT", "symbol with no amount after it")
         return parse_digit_amount(rest, currency)
+    if re.fullmatch(r"R[0-9][0-9.,]*", text):
+        refuse("AMBIGUOUS_SYMBOL",
+               "'R' names more than one currency; use the ISO code")
     if re.fullmatch(r"[0-9][0-9.,eE+-]*", text):
         return parse_digit_amount(text, currency)
-    if re.fullmatch(r"[A-Za-z][A-Za-z -]*", text):
+    # Hyphens join word parts ("twenty-one"); they do not trail, double,
+    # or stand alone ("twenty-", "twenty--one", "twenty - one").
+    if re.fullmatch(r"[A-Za-z]+(?:-[A-Za-z]+)*(?: [A-Za-z]+(?:-[A-Za-z]+)*)*",
+                    text):
         return parse_word_amount(text.lower().split()) * 10**exponent
     refuse("MALFORMED_AMOUNT", f"cannot read amount {text!r} one way")
 
@@ -371,12 +428,23 @@ def parse_instruction(text):
                        f"{currency} is not a currency Kobo supports "
                        f"({', '.join(sorted(CURRENCIES))})")
         else:
-            # Symbol-only currency: pay ₦500.00 to Ada
+            # Symbol-only currency: pay ₦500.00 to Ada (space after the
+            # symbol is the same instruction as with a code: pay € 500)
             match = re.fullmatch(r"pay\s+(\S+)\s+to\s+(.+)", stripped)
+            spaced = None
+            if not match:
+                spaced = re.fullmatch(r"pay\s+([₦€£])\s+(\S+)\s+to\s+(.+)",
+                                      stripped)
+            if spaced:
+                amount_text = spaced.group(1) + spaced.group(2)
+                rest = spaced.group(3)
+                currency = SYMBOLS[spaced.group(1)]
+                match = spaced
             if not match:
                 refuse("MALFORMED_INSTRUCTION",
                        "expected: pay AMOUNT CURRENCY to PAYEE [ref REFERENCE]")
-            amount_text, rest = match.groups()
+            if not spaced:
+                amount_text, rest = match.groups()
             symbol = amount_text[:1]
             if symbol in AMBIGUOUS_SYMBOLS:
                 refuse("AMBIGUOUS_SYMBOL",
@@ -388,21 +456,26 @@ def parse_instruction(text):
         # Split an optional trailing "ref X". A second "ref" inside the
         # payee would make the split ambiguous, so it is refused.
         ref = None
-        ref_match = re.fullmatch(r"(.+?)\s+ref\s+(\S+)", rest)
+        ref_match = re.fullmatch(r"(.+?)\s+(ref)\s+(\S+)", rest,
+                                 re.IGNORECASE)
         if ref_match:
-            rest, ref = ref_match.groups()
-            if re.search(r"\bref\b", rest):
+            rest, keyword, ref = ref_match.groups()
+            if keyword != "ref":
+                # "Ada REF rent-dec": keyword or part of the name?
+                # Refusing beats silently paying a payee named that.
+                refuse("AMBIGUOUS_REF",
+                       "'ref' must be lowercase to be the keyword; "
+                       "a capitalised 'REF' in the payee is ambiguous")
+            if re.search(r"\bref\b", rest, re.IGNORECASE):
                 refuse("AMBIGUOUS_REF", "payee itself contains 'ref'; ambiguous")
-        elif re.search(r"\bref\b", rest):
+        elif re.search(r"\bref\b", rest, re.IGNORECASE):
             refuse("BAD_REF", "'ref' must be followed by one reference token")
-        if re.search(r"\bto\b", rest):
+        if re.search(r"\bto\b", rest, re.IGNORECASE):
             refuse("AMBIGUOUS_PAYEE",
                    "payee contains 'to'; Kobo will not guess where the payee starts")
         payee = validate_payee(rest)
         ref = validate_ref(ref)
-        minor = resolve_amount(amount_text.lower()
-                               if amount_text[0].isalpha() else amount_text,
-                               currency)
+        minor = resolve_amount(amount_text, currency)
         return finish(minor, currency, payee, ref)
     except Refusal as err:
         return {"status": "refused", "code": err.code, "reason": err.reason}
@@ -428,7 +501,7 @@ def _no_duplicate_keys(pairs):
 def parse_json_instruction(text):
     """Agent tool-call JSON -> accepted dict or refusal dict. Never raises."""
     try:
-        text = check_text_hygiene(text)
+        text = check_text_hygiene(text, allow_newlines=True)
         try:
             data = json.loads(text, object_pairs_hook=_no_duplicate_keys,
                               parse_constant=_reject_constant)
@@ -479,10 +552,22 @@ def canonical(outcome):
 def process_batch(lines):
     """Lines -> (outcomes, receipts). Receipts hash-chain every outcome,
     accepted or refused, so editing history breaks the chain visibly."""
+    if isinstance(lines, str):
+        lines = lines.splitlines()
     outcomes, receipts = [], []
     seen_refs = {}
     prev = "0" * 64
     for number, raw in enumerate(lines, 1):
+        if not isinstance(raw, str):
+            outcome = {"status": "refused", "code": "NOT_TEXT",
+                       "reason": "batch line is not text"}
+            outcome = {"line": number, **outcome}
+            digest = hashlib.sha256(
+                (prev + canonical(outcome)).encode()).hexdigest()
+            receipts.append({**outcome, "prev": prev, "hash": digest})
+            outcomes.append(outcome)
+            prev = digest
+            continue
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -505,12 +590,18 @@ def process_batch(lines):
 
 def verify_receipts(receipts):
     """Recompute the chain. Returns (ok, first_bad_index_or_None, message)."""
+    if not isinstance(receipts, (list, tuple)):
+        return False, None, "receipts must be a list of receipt objects"
     prev = "0" * 64
     for index, receipt in enumerate(receipts):
         if not isinstance(receipt, dict) or "hash" not in receipt or "prev" not in receipt:
             return False, index, f"receipt {index} is malformed"
         outcome = {k: v for k, v in receipt.items() if k not in ("hash", "prev")}
-        expect = hashlib.sha256((prev + canonical(outcome)).encode()).hexdigest()
+        try:
+            expect = hashlib.sha256(
+                (prev + canonical(outcome)).encode()).hexdigest()
+        except (TypeError, ValueError):
+            return False, index, f"receipt {index} is malformed"
         if receipt["prev"] != prev or receipt["hash"] != expect:
             return False, index, (f"receipt {index} (line {receipt.get('line')}) "
                                   "does not match its hash; the chain was edited")
@@ -540,6 +631,10 @@ def _print_outcome(outcome):
 
 
 def main(argv=None):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__.split("Text grammar")[0].strip())
@@ -585,6 +680,11 @@ def main(argv=None):
             if len(args) != 1:
                 print("usage: batch <file> [--receipts <file>]", file=sys.stderr)
                 return 1
+            if receipts_path and os.path.realpath(receipts_path) == \
+                    os.path.realpath(args[0]):
+                print("error: receipts file must not overwrite the batch file",
+                      file=sys.stderr)
+                return 1
             with open(args[0], "rb") as handle:
                 raw = handle.read(MAX_BATCH_BYTES + 1)
             if len(raw) > MAX_BATCH_BYTES:
@@ -613,10 +713,19 @@ def main(argv=None):
                 print("usage: verify <receipts.jsonl>", file=sys.stderr)
                 return 1
             receipts = []
-            with open(args[0], encoding="utf-8") as handle:
-                for line in handle:
-                    if line.strip():
-                        receipts.append(json.loads(line))
+            with open(args[0], "rb") as handle:
+                raw = handle.read(MAX_BATCH_BYTES * 32 + 1)
+            if len(raw) > MAX_BATCH_BYTES * 32:
+                print("REFUSED   TOO_LARGE: receipts file exceeds "
+                      f"{MAX_BATCH_BYTES * 32} bytes")
+                return 2
+            for line in raw.decode("utf-8").splitlines():
+                if line.strip():
+                    receipts.append(json.loads(line))
+            if len(receipts) > MAX_BATCH_LINES * 10:
+                print("REFUSED   TOO_LARGE: receipts file exceeds "
+                      f"{MAX_BATCH_LINES * 10} receipts")
+                return 2
             ok, _, message = verify_receipts(receipts)
             print(("OK        " if ok else "BROKEN    ") + message)
             return 0 if ok else 2
@@ -631,4 +740,13 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except BrokenPipeError:
+        # `kobo demo | head` is a closed pipe, not a crash to report.
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except OSError:
+            pass
+        sys.exit(1)
