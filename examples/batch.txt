@@ -1,0 +1,10 @@
+# December payments — one instruction per line.
+# Lines that must be refused are in here on purpose: watch the reasons.
+pay five hundred (500.00) NGN to Ada Lovelace ref rent-dec
+pay 1,234.56 EUR to Marie Curie ref lab-01
+pay five hundred (5,000) NGN to Mallory
+pay 100 JPY to Yuki Tanaka ref train-pass
+pay 1.234 KWD to Omar Farouk ref invoice-9
+pay $50 to Grace Hopper
+pay 10 EUR to Marie Curie ref lab-01
+pay one million two hundred thousand NGN to Chidi Okafor ref seed-round

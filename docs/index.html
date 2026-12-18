@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kobo — the payment parser that would rather refuse than guess</title>
+<style>
+  body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+         background: #101418; color: #e6edf3; margin: 0; padding: 2rem 1rem; }
+  main { max-width: 860px; margin: 0 auto; }
+  h1 { font-size: 1.6rem; line-height: 1.3; }
+  .sub { color: #9fb0c0; }
+  pre { background: #0b0e11; border: 1px solid #2a333d; border-radius: 8px;
+        padding: 1rem; overflow-x: auto; font-size: .85rem; line-height: 1.55; }
+  .ok { color: #3fb68b; } .no { color: #e5534b; } .cmd { color: #d8a13a; }
+  a { color: #58a6ff; }
+</style>
+</head>
+<body>
+<main>
+<h1>Kobo — the payment parser that would rather refuse than guess</h1>
+<p class="sub">Precision lane · Code Olympics Winter Championship 2026 · George Agbe.
+Recorded terminal output from the repo; run the commands to reproduce it.
+<a href="https://github.com/georgeonweb3/kobo-refuse-to-guess">Source, tests, README</a></p>
+
+<pre><span class="cmd">$ python3 -m kobo demo</span>
+&gt; pay five hundred (500.00) NGN to Ada Lovelace ref rent-dec
+<span class="ok">ACCEPTED  500.00 NGN  (50000 minor units)  to Ada Lovelace  ref rent-dec</span>
+&gt; pay five hundred (5,000) NGN to Ada Lovelace
+<span class="no">REFUSED   AMOUNT_MISMATCH: amount disagrees with itself: one reading is
+          50000 minor units, the other is 500000; refusing to pick one</span>
+&gt; pay 1.000 USD to Grace Hopper
+<span class="no">REFUSED   EXCESS_PRECISION: USD allows 2 decimal place(s); '1.000'
+          would need rounding, and Kobo never rounds money</span>
+&gt; pay $50 to Grace Hopper
+<span class="no">REFUSED   AMBIGUOUS_SYMBOL: '$' names more than one currency;
+          use the ISO code</span>
+&gt; pay 100.5 JPY to Yuki Tanaka
+<span class="no">REFUSED   EXCESS_PRECISION: JPY has no minor unit; '100.5'
+          must be a whole amount</span>
+&gt; pay 1.234 KWD to Omar Farouk
+<span class="ok">ACCEPTED  1.234 KWD  (1234 minor units)  to Omar Farouk</span>
+&gt; pay 1,234.56 EUR to Marie Curie ref lab-01
+<span class="ok">ACCEPTED  1,234.56 EUR  (123456 minor units)  to Marie Curie  ref lab-01</span>
+&gt; pay one million two hundred thousand NGN to Chidi Okafor
+<span class="ok">ACCEPTED  1,200,000.00 NGN  (120000000 minor units)  to Chidi Okafor</span></pre>
+
+<pre><span class="cmd">$ python3 evals/adversary.py</span>
+Labelled corpus: 33 instructions (10 valid, 23 must-refuse)
+
+naive regex+float baseline: 8/33 correct, 23 silently wrong, 2 valid refused
+Kobo: 33/33 correct, 0 silently wrong, 0 valid refused
+
+Headline: the baseline silently misreads 23 of 33 instructions.
+Kobo misreads 0: every ambiguous amount is refused with a named reason.</pre>
+
+<pre><span class="cmd">$ python3 -m unittest discover -s tests</span>
+Ran 26 tests in 1.3s
+OK</pre>
+
+<p class="sub">Python 3.10+, standard library only, nothing to install.
+Exit codes: 0 accepted, 2 refused, 1 usage/IO error. No input produces a traceback.</p>
+</main>
+</body>
+</html>
